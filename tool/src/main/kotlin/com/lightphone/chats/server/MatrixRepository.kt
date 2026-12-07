@@ -8916,8 +8916,7 @@ object MatrixRepository {
      *  keeps in its `Authentication` row ([SealedClassicAuthSerializer]), so a
      *  copy of the Room store taken off the phone doesn't carry a live
      *  session. Replaces Trixnity's default auth-data mappings; the same
-     *  "classic" id still reads rows written before sealing. Same cipher, key
-     *  alias and format as the dev line (they share the store). */
+     *  "classic" id still reads rows written before sealing. */
     private val tokenCipher: TokenCipher by lazy { KeystoreTokenCipher() }
 
     private fun sealedAuthModule() = module {

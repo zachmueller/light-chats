@@ -30,12 +30,13 @@ A messaging tool for the Light Phone III. Connects all your chats, WhatsApp, Sig
 - Connect to all your **Networks** through your Beeper account: WhatsApp, Instagram, Telegram, Signal, Messenger, X, Google Messages (SMS/RCS), Google Chat, Google Voice, LinkedIn, Discord, Slack
 - 1:1 and group chats, with archive, pin, mute, search, reactions, delivery status support
 - Messages sync while Chats is open; the phone stays fully quiet when you close it
-- Voice-note playback
+- Voice notes: record, send and play
 - End-to-end encrypted, with device verification
 
-This `main` branch is the LightOS **Tool Library** build: a single scanned tool
-module, buildable by Light's own pipeline. Background sync, notifications, and
-photo/voice-note *sending* are planned follow-ups (see *Branches* below).
+This is the LightOS **Tool Library** build: a single scanned tool module,
+buildable by Light's own pipeline against the official SDK. Syncing only while
+Chats is open, with no notifications, is by design. Photo sending is a planned
+follow-up.
 
 ## Install
 
@@ -55,25 +56,19 @@ Until Chats is available in the Tool Library, installs go through the sideload r
 
 ## Build
 
-```bash
-tools/build --dir chats :tool:assembleDebug      # from the workspace root
-tools/build --dir chats :tool:assembleRelease    # release (R8-minified)
-```
+The tool builds against the official [Light SDK](https://github.com/lightphone/light-sdk) at the `sdkVersion` in `gradle.properties`. The chat service types live in the tool itself (`ChatsMethods.kt`), so no SDK patches are needed. Light's Tool Library builder stages `tool/` inside an SDK checkout, where the SDK is a sibling project.
 
-The build consumes `../light-sdk` as a composite build; the SDK's chat service methods are additive patches carried in the workspace's fork of the SDK.
+The composite build in `settings.gradle.kts` (`../light-sdk`) doesn't pass the official SDK plugin's checks: it sees `com.thelightphone:sdk-client` as a non-allowlisted external dependency. Until that's reworked, build with `tool/` inside an SDK checkout, the way Light's builder does.
 
-## Branches & releases
+## Branches
 
-- **`main`** — the Light-built release line: the stripped Tool Library build (this README). Sync runs while the app is open; notifications and photo/voice-note sending are planned follow-ups.
-- **`dev`** — the full-featured development build for sideloading: background sync, notifications, photo/voice-note sending.
-
-Both are released together when an update affects them, under one shared, increasing version code. Which build you have is easiest to tell by behavior (notifications on = `dev`).
+`main` is the only line in this fork. Upstream's `dev` line (background sync, notifications, photo sending, built on a patched SDK fork) isn't carried here.
 
 ## Credential storage
 
 The Matrix access token gives full, non-expiring access to the account (read, send, add devices), so it isn't kept in plaintext:
 
-- **Sealed in Trixnity's store.** The session's access and refresh tokens are encrypted with AES-256-GCM using a key created in the Android Keystore (the approach of the SDK's `authenticator` example) before Trixnity writes them to its `Authentication` row (`SealedAuthProviderData.kt`, `KeystoreTokenCipher.kt`). Raw requests that need the bearer (Beeper's bridge provisioning API) decrypt it in memory. `dev` uses the same key and format, so switching lines keeps the session.
+- **Sealed in Trixnity's store.** The session's access and refresh tokens are encrypted with AES-256-GCM using a key created in the Android Keystore (the approach of the SDK's `authenticator` example) before Trixnity writes them to its `Authentication` row (`SealedAuthProviderData.kt`, `KeystoreTokenCipher.kt`). Raw requests that need the bearer (Beeper's bridge provisioning API) decrypt it in memory.
 - **No second copy.** Earlier builds also kept the token in `chats_account.properties`. That copy is no longer written, and it's removed on the first restore after updating, when a plaintext `Authentication` row is also re-written sealed.
 - **Login traffic isn't logged.** With verbose logging on, `/login`, `/refresh`, `/register` and `/account/password` bodies are left out of the `HTTP-TRAFFIC` logcat lines.
 
@@ -89,7 +84,7 @@ What this doesn't cover:
 
 - Bridged networks (WhatsApp, Instagram, ...) arrive through Beeper, an unofficial path, not an official Meta client.
 - Requires the **All tools** external-tools tier on a real Light Phone III (dev-signed APKs are treated as unknown by LightOS).
-- On `main`, messages arrive only while Chats is open (screen on); there are no notifications and no photo/voice-note sending yet.
+- Messages arrive only while Chats is open (screen on), and there are no notifications, by design. Photos can't be sent yet.
 
 ## Legal
 

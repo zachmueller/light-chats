@@ -55,11 +55,10 @@ internal class KeystoreTokenCipher(private val keyAlias: String = KEY_ALIAS) : T
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)
-                    // No user-auth or unlocked-device requirement: the dev
-                    // line's sync service and boot receiver restore the
-                    // session while the phone is locked, and both lines share
-                    // this package, store path and key alias — keep the spec
-                    // identical so a main↔dev switch still reads the token.
+                    // No user-auth or unlocked-device requirement: the session
+                    // restores whenever the tool starts, and a lost or locked
+                    // key would mean logging in again (see README, Credential
+                    // storage). Changing the spec needs a new alias + migration.
                     .build(),
             )
             generateKey()
