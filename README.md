@@ -56,9 +56,15 @@ Until Chats is available in the Tool Library, installs go through the sideload r
 
 ## Build
 
-The tool builds against the official [Light SDK](https://github.com/lightphone/light-sdk) at the `sdkVersion` in `gradle.properties`. The chat service types live in the tool itself (`ChatsMethods.kt`), so no SDK patches are needed. Light's Tool Library builder stages `tool/` inside an SDK checkout, where the SDK is a sibling project.
+The tool builds against the official [Light SDK](https://github.com/lightphone/light-sdk) at the `sdkVersion` in `gradle.properties`, with no SDK patches (the chat service types live in the tool, `ChatsMethods.kt`). Like Light's Tool Library builder, `scripts/build.sh` stages `tool/` into an SDK checkout at tag `v<sdkVersion>` (`build/sdk-workspace`, cloned from `../light-sdk` if present, else GitHub) and runs Gradle there:
 
-The composite build in `settings.gradle.kts` (`../light-sdk`) doesn't pass the official SDK plugin's checks: it sees `com.thelightphone:sdk-client` as a non-allowlisted external dependency. Until that's reworked, build with `tool/` inside an SDK checkout, the way Light's builder does.
+```bash
+scripts/build.sh                            # :tool:assembleDebug
+scripts/build.sh :tool:testDebugUnitTest    # unit tests
+scripts/build.sh :tool:assembleRelease      # R8-minified release
+```
+
+APKs land in `build/sdk-workspace/tool/build/outputs/apk/`. The Android SDK comes from `ANDROID_HOME`, `sdk.dir` in `local.properties`, or a standard install location. There's no root Gradle build: the repo only carries the `tool/` module, which is all Light's builder reads.
 
 ## Branches
 

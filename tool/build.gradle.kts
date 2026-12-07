@@ -31,10 +31,9 @@ plugins {
 }
 
 android {
-    // Version-less fallbacks (rootProject.ext): inside this workspace the root
-    // build.gradle.kts doesn't declare them — the included ../light-sdk build
-    // does via its convention; in Light's Tool Library builder (which stages
-    // this tool/ into the baked-in SDK repo) the SDK's root declares them.
+    // This module always builds staged inside an official SDK checkout
+    // (Light's Tool Library builder, or scripts/build.sh locally); the SDK's
+    // root build.gradle.kts declares these.
     compileSdk = rootProject.ext["compileSdk"] as Int
 
     packaging {
@@ -47,14 +46,10 @@ android {
     }
 
     signingConfigs {
-        // Workspace dev signing (same key as the SDK tools/emulator). Inside
-        // an SDK checkout (Light's Tool Library builder stages this tool/
-        // module into the baked-in SDK repo) the keys live at ../sdk/keys.
+        // The SDK's shared dev key (local builds only; Light's builder builds
+        // unsigned and signs with the tool's own key).
         create("lightsdkDev") {
-            storeFile = file(
-                listOf("../../light-sdk/sdk/keys/lightsdk-dev.jks", "../sdk/keys/lightsdk-dev.jks")
-                    .map(::file).first { it.exists() }
-            )
+            storeFile = file("../sdk/keys/lightsdk-dev.jks")
             storePassword = "android"
             keyAlias = "lightsdk-dev"
             keyPassword = "android"
@@ -118,23 +113,13 @@ configurations.configureEach {
     exclude(group = "com.github.markusfisch")
 }
 
-// Inside an SDK checkout the SDK modules are sibling projects; in this
-// workspace the included ../light-sdk build substitutes the module artifacts.
-val inSdkRepo = file("../sdk").exists()
-
 dependencies {
-    // SDK modules come from the included ../light-sdk build (see settings.gradle.kts).
-    // The QR scanner + CameraX come transitively via sdk:ui; the chat tool never scans codes.
-    if (inSdkRepo) {
-        implementation(project(":sdk:client")) {   // LightScreen, LightActivity, SealedLightContext
-            exclude(group = "com.google.mlkit")
-            exclude(group = "androidx.camera")
-        }
-    } else {
-        implementation("com.thelightphone:sdk-client") {
-            exclude(group = "com.google.mlkit")
-            exclude(group = "androidx.camera")
-        }
+    // SDK modules are sibling projects in the SDK checkout this module is
+    // staged into. The QR scanner + CameraX come transitively via sdk:ui; the
+    // chat tool never scans codes.
+    implementation(project(":sdk:client")) {   // LightScreen, LightActivity, SealedLightContext
+        exclude(group = "com.google.mlkit")
+        exclude(group = "androidx.camera")
     }
 
     // The Matrix runtime, formerly the :server companion library (Rung-1
