@@ -1,5 +1,6 @@
 package com.lightphone.chats.screens
 
+import com.lightphone.chats.AppReopen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,22 +26,37 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 
 /**
- * The network picker (feedback pass): "All" plus each bridged account
- * (WhatsApp, Instagram, …). The selection pops back with the label; the chat
- * list's bottom-right menu opens this panel. It was named "Accounts" until the
- * Phase 14 feedback pass — the rows are bridged networks, not accounts.
- *
- * Result is a non-null [AccountChoice] wrapper — the SDK only delivers non-null
- * screen results, so a bare `null` ("All") would be dropped and the list would
- * be stuck on the previous account.
+ * The chat list's filter. [Favorites] is the default on every app open
+ * (2026-12-07); [All] is every chat; [Network] narrows to one bridged
+ * network. They're mutually exclusive choices in the Networks panel.
  */
-data class AccountChoice(val label: String?)
+sealed interface ListFilter {
+    data object Favorites : ListFilter
+    data object All : ListFilter
+    data class Network(val label: String) : ListFilter
+}
 
+/**
+ * The network picker (feedback pass): "Favorites", "All", then each bridged
+ * account (WhatsApp, Instagram, …). The selection pops back as a
+ * [ListFilter]; the chat list's bottom-right menu opens this panel. It was
+ * named "Accounts" until the Phase 14 feedback pass — the rows are bridged
+ * networks, not accounts.
+ *
+ * The result is a non-null [ListFilter] — the SDK only delivers non-null
+ * screen results, so "All" needs its own value rather than a bare `null`.
+ */
 class AccountsScreen(
     sealedActivity: SealedLightActivity,
     private val accounts: List<String>,
-    private val selected: String?,
-) : SimpleLightScreen<AccountChoice>(sealedActivity) {
+    private val selected: ListFilter,
+) : SimpleLightScreen<ListFilter>(sealedActivity) {
+
+    /** Leaving the app from here still resets the list to Favorites. */
+    override fun onAppPause() {
+        super.onAppPause()
+        AppReopen.markLeft()
+    }
 
     @Composable
     override fun Content() {
@@ -62,15 +78,20 @@ class AccountsScreen(
                 )
                 LightScrollView {
                     AccountRow(
+                        label = "Favorites",
+                        active = selected == ListFilter.Favorites,
+                        onClick = { goBack(ListFilter.Favorites) },
+                    )
+                    AccountRow(
                         label = "All",
-                        active = selected == null,
-                        onClick = { goBack(AccountChoice(null)) },
+                        active = selected == ListFilter.All,
+                        onClick = { goBack(ListFilter.All) },
                     )
                     accounts.forEach { account ->
                         AccountRow(
                             label = account,
-                            active = selected == account,
-                            onClick = { goBack(AccountChoice(account)) },
+                            active = selected == ListFilter.Network(account),
+                            onClick = { goBack(ListFilter.Network(account)) },
                         )
                     }
                 }

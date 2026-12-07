@@ -1,5 +1,6 @@
 package com.lightphone.chats.screens
 
+import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import android.graphics.BitmapFactory
 import android.text.format.DateUtils
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import com.lightphone.chats.ChatClient
 import com.lightphone.chats.ChatSettings
+import com.lightphone.chats.Favorites
 import com.lightphone.chats.MediaLoader
 import com.lightphone.chats.Snapshots
 import com.lightphone.chats.contactIdentifier
@@ -60,6 +62,7 @@ import com.lightphone.chats.server.MatrixRepository
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.SealedLightContext
 import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
@@ -290,6 +293,11 @@ class ThreadViewModel(
     fun toggleArchived() =
         viewModelScope.toggleAndPersist(archived, { room.id }, ChatClient::setRoomArchived)
 
+    /** Adds/removes the room from the phone-local [Favorites]. */
+    fun toggleFavorite(lightContext: SealedLightContext) {
+        viewModelScope.launch { Favorites.toggle(lightContext, room.id) }
+    }
+
     /**
      * Keeps the contact panel honest with OTHER devices: collects the repository's roomFlags flow for this room
      * (NO-SEAM — replaces the flags-revision wait + refetch),
@@ -470,6 +478,7 @@ class ThreadViewModel(
 
     override fun onAppPause() {
         super.onAppPause()
+        AppReopen.markLeft()
         ChatClient.stopSync()
         retainThread()
         // The tool is no longer visible (standby/another app); messages in
@@ -1823,6 +1832,7 @@ class ThreadScreen(
                 onTogglePin = viewModel::togglePinned,
                 archived = viewModel.archived,
                 onToggleArchive = viewModel::toggleArchived,
+                onToggleFavorite = { viewModel.toggleFavorite(lightContext) },
             )
         })
     }

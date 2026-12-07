@@ -1,5 +1,6 @@
 package com.lightphone.chats.screens
 
+import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -58,6 +59,7 @@ class SettingsViewModel : LightViewModel<Unit>() {
 
     override fun onAppPause() {
         super.onAppPause()
+        AppReopen.markLeft()
         ChatClient.stopSync()
     }
 

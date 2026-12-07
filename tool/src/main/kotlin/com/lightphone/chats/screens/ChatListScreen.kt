@@ -1,5 +1,6 @@
 package com.lightphone.chats.screens
 
+import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import com.lightphone.chats.ChatClient
 import com.lightphone.chats.ChatSettings
+import com.lightphone.chats.Favorites
 import com.lightphone.chats.Snapshots
 import com.lightphone.chats.contactIdentifier
 import com.lightphone.chats.formatRelativeTimestamp
@@ -40,6 +42,7 @@ import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.SealedLightContext
 import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.shared.LightResult
 import com.thelightphone.sdk.ui.LightBarButton
@@ -54,6 +57,7 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import com.thelightphone.sdk.ui.lightClickable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +77,9 @@ private const val OFFLINE_BANNER_DEBOUNCE_MS = 5_000L
  *  replaced it mid-restore read as two loadings (LP3 feedback 2026-09-25). */
 private const val LOADING_TEXT = "loading…"
 
+/** Lazy-list key of the Favorites view's "N other chats unread" hint. */
+private const val OTHER_UNREAD_KEY = "__other_unread"
+
 class ChatListViewModel : LightViewModel<Unit>() {
 
     val rooms = MutableStateFlow<List<ChatsMethods.GetRooms.Room>>(emptyList())
@@ -90,8 +97,12 @@ class ChatListViewModel : LightViewModel<Unit>() {
      * view model once the room is loaded.
      */
     val openRoom = MutableStateFlow<ChatsMethods.GetRooms.Room?>(null)
-    /** Selected bridged-network label (Phase 7); null = all networks. */
-    val networkFilter = MutableStateFlow<String?>(null)
+    /**
+     * The list's filter (Networks panel): Favorites, All, or one bridged
+     * network (Phase 7). Favorites is the default and comes back on every app
+     * open ([AppReopen], consumed in [onScreenShow]).
+     */
+    val filter = MutableStateFlow<ListFilter>(ListFilter.Favorites)
 
     /**
      * Contact-panel state for the long-press entry: long-pressing
@@ -149,6 +160,12 @@ class ChatListViewModel : LightViewModel<Unit>() {
     fun togglePanelArchived() =
         viewModelScope.toggleAndPersist(panelArchived, { panelRoomId }, ChatClient::setRoomArchived)
 
+    /** Adds/removes the panel's room from the phone-local [Favorites]. */
+    fun togglePanelFavorite(lightContext: SealedLightContext) {
+        val id = panelRoomId ?: return
+        viewModelScope.launch { Favorites.toggle(lightContext, id) }
+    }
+
     /**
      * Room-list scroll position, persisted across navigation so a thread exit
      * returns the list to where it was instead of the top. The screen saves it continuously and the list re-creates its
@@ -196,6 +213,16 @@ class ChatListViewModel : LightViewModel<Unit>() {
         ChatClient.startSync()
         // No thread is on screen here; let the companion notify again.
         viewModelScope.launch { ChatClient.setActiveRoom(null) }
+        // Every app open lands on Favorites. A fresh composition seeds its
+        // list state from the saved position, so a filter change zeroes it
+        // (a live composition scrolls to the top on the change itself).
+        if (AppReopen.consume()) {
+            if (filter.value != ListFilter.Favorites) {
+                filter.value = ListFilter.Favorites
+                savedScrollIndex = 0
+                savedScrollOffset = 0
+            }
+        }
         // The list only renders a slice (reveal-on-scroll); a restored position
         // past the slice must widen it first or LazyColumn clamps to the end.
         if (savedScrollIndex >= visibleCount.value) {
@@ -212,6 +239,7 @@ class ChatListViewModel : LightViewModel<Unit>() {
 
     override fun onAppPause() {
         super.onAppPause()
+        AppReopen.markLeft()
         ChatClient.stopSync()
         stopPolling()
     }
@@ -365,7 +393,8 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
         val connection by viewModel.connection.collectAsState()
         val visibleCount by viewModel.visibleCount.collectAsState()
         val pendingRoom by viewModel.openRoom.collectAsState()
-        val networkFilter by viewModel.networkFilter.collectAsState()
+        val filter by viewModel.filter.collectAsState()
+        val favoriteIds by Favorites.ids.collectAsState()
         val themeColors by LightThemeController.colors.collectAsState()
         // The saved position seeds the list state directly. The ViewModel keeps the position across
         // navigation (the composition is disposed on navigate), so a fresh
@@ -375,21 +404,51 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
             initialFirstVisibleItemScrollOffset = viewModel.savedScrollOffset,
         )
 
-        // Filters: the network selector narrows the list; the full
-        // room set stays in the ViewModel. Archived rooms hide unless
-        // pinned (pinned wins); pinned rooms sort to the top —
-        // stable, so server recency holds within the pinned group.
+        // Favorites are per account: the snapshot's account keys them on a
+        // cold start, before the live account state answers.
+        val favoritesUser = account?.userId ?: Snapshots.seededRoomsUserId
+        LaunchedEffect(favoritesUser) {
+            favoritesUser?.let { Favorites.load(lightContext, it) }
+        }
+
+        // What "All" shows. Archived rooms hide unless pinned (pinned wins).
         // Rooms with no stampable message (ts 0: bridge integration
         // rooms, notice/state-only rooms the resolver parked) hide
         // like Beeper's inbox — they carry no chat content, only
         // Contacts/Search still list them.
-        val filteredRooms = remember(rooms, networkFilter) {
+        val shownInAll = remember(rooms) {
             rooms.filter { room ->
-                (networkFilter == null || room.network == networkFilter) &&
-                    !(room.archived && !room.pinned) && // archived hidden unless pinned wins
+                !(room.archived && !room.pinned) && // archived hidden unless pinned wins
                     !(!room.pinned && room.lastTimestampMs == 0L)
-            }.sortedByDescending { it.pinned } // stable — server recency holds within groups
+            }
         }
+        // Filters: Favorites is a pure filter on the full room set, newest
+        // message first — pins, archive and the ts-0 rule don't apply, an
+        // explicit favorite always shows. All and a network keep pinned
+        // rooms on top, stable, so server recency holds within the groups.
+        val filteredRooms = remember(rooms, shownInAll, filter, favoriteIds) {
+            when (val f = filter) {
+                ListFilter.Favorites -> {
+                    val ids = favoriteIds.orEmpty()
+                    rooms.filter { it.id in ids }.sortedByDescending { it.lastTimestampMs }
+                }
+                ListFilter.All -> shownInAll.sortedByDescending { it.pinned }
+                is ListFilter.Network ->
+                    shownInAll.filter { it.network == f.label }.sortedByDescending { it.pinned }
+            }
+        }
+        // Favorites' "N other chats unread" hint: unread chats All would show
+        // that aren't favorites, muted or archived. Sync only runs while the
+        // tool is open, with no notifications, so this is the only cue.
+        val otherUnread = remember(shownInAll, filter, favoriteIds) {
+            if (filter != ListFilter.Favorites) {
+                0
+            } else {
+                val ids = favoriteIds.orEmpty()
+                shownInAll.count { it.unreadCount > 0 && !it.muted && !it.archived && it.id !in ids }
+            }
+        }
+        val showAll = { viewModel.filter.value = ListFilter.All }
         // Network labels for the Networks panel, from the rooms the companion
         // tagged (Beeper account spaces only — group chats are excluded
         // server-side).
@@ -424,10 +483,10 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
         // the top each time. The guard remembers the filter
         // that last triggered the reset; a fresh composition re-initializes
         // it to the current filter, so a plain return is a no-op.
-        var filterAtLastReset by remember { mutableStateOf(networkFilter) }
-        LaunchedEffect(networkFilter) {
-            if (networkFilter != filterAtLastReset) {
-                filterAtLastReset = networkFilter
+        var filterAtLastReset by remember { mutableStateOf(filter) }
+        LaunchedEffect(filter) {
+            if (filter != filterAtLastReset) {
+                filterAtLastReset = filter
                 listState.requestScrollToItem(0)
             }
         }
@@ -511,17 +570,21 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
                         .fillMaxSize()
                         .background(LightThemeTokens.colors.background),
                 ) {
-                // With a network filter active the list gets a
-                // context top bar naming the network ("WhatsApp"); on "All"
-                // it stays a bare list home (the 2-gu bar). A filtered list is
-                // a standard top-bar screen — the top bar REPLACES the 2-gu
-                // bar, so the header height matches every other titled screen.
-                // The null left/right slots render as
-                // spacers, so the title stays centered.
-                val activeAccount = networkFilter
-                if (activeAccount != null) {
+                // With a filter active the list gets a context top
+                // bar naming it ("Favorites", "WhatsApp"); on "All" it stays a
+                // bare list home (the 2-gu bar). A filtered list is a standard
+                // top-bar screen — the top bar REPLACES the 2-gu bar, so the
+                // header height matches every other titled screen. The null
+                // left/right slots render as spacers, so the title stays
+                // centered.
+                val filterTitle = when (val f = filter) {
+                    ListFilter.Favorites -> "Favorites"
+                    ListFilter.All -> null
+                    is ListFilter.Network -> f.label
+                }
+                if (filterTitle != null) {
                     LightTopBar(
-                        center = LightTopBarCenter.Text(activeAccount),
+                        center = LightTopBarCenter.Text(filterTitle),
                     )
                 } else {
                     Box(
@@ -558,11 +621,32 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
                                     items(filteredRooms.take(visibleCount), key = { it.id }) { room ->
                                         RoomRow(
                                             room = room,
+                                            // Favorites sorts by recency, so its
+                                            // pinned rows keep their time.
+                                            showTime = room.lastTimestampMs != 0L &&
+                                                (!room.pinned || filter == ListFilter.Favorites),
                                             onOpen = { openThread(room) },
                                             onLongPress = { openContact(room) },
                                         )
                                     }
+                                    // The hint closes the list once every
+                                    // favorite is revealed (room ids start
+                                    // with "!", so the key can't collide).
+                                    if (otherUnread > 0 && visibleCount >= filteredRooms.size) {
+                                        item(key = OTHER_UNREAD_KEY) {
+                                            OtherUnreadHint(otherUnread, onClick = showAll)
+                                        }
+                                    }
                                 }
+                                // Favorites with nothing to show: while the
+                                // set loads, paint nothing (no false empty
+                                // state); then the how-to plus the hint.
+                                // Rooms present = an account (live or the
+                                // cold-start snapshot) is signed in.
+                                filter == ListFilter.Favorites && rooms.isNotEmpty() ->
+                                    if (favoriteIds != null) {
+                                        FavoritesEmpty(otherUnread, onShowAll = showAll)
+                                    }
                                 // No account / logged out (rooms empty): sign-in hint,
                                 // or the initial "connecting" state on a logged-in
                                 // account whose rooms haven't landed yet. Otherwise
@@ -603,9 +687,9 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
                             icon = LightIcons.LIST,
                             onClick = {
                                 navigateTo(
-                                    screenFactory = { AccountsScreen(it, networks, networkFilter) },
+                                    screenFactory = { AccountsScreen(it, networks, filter) },
                                 ) { choice ->
-                                    viewModel.networkFilter.value = choice?.label
+                                    viewModel.filter.value = choice
                                 }
                             },
                             contentDescription = "Networks",
@@ -644,17 +728,18 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
                 onTogglePin = viewModel::togglePanelPinned,
                 archived = viewModel.panelArchived,
                 onToggleArchive = viewModel::togglePanelArchived,
+                onToggleFavorite = { viewModel.togglePanelFavorite(lightContext) },
             )
         }) { viewModel.closeContactPanel() }
     }
 
     private fun openContacts() {
-        // The starting point carries in: opened from All the
-        // panel shows every contact; from a filtered list only that network's.
+        // The starting point carries in: opened from All or Favorites the
+        // panel shows every contact; from a network's list only that network's.
         // The list's current census seeds the panel's first frame — no empty
         // flash while the first GetRooms round-trips.
         navigateTo(
-            screenFactory = { ContactsScreen(it, viewModel.networkFilter.value, viewModel.rooms.value) },
+            screenFactory = { ContactsScreen(it, (viewModel.filter.value as? ListFilter.Network)?.label, viewModel.rooms.value) },
         )
     }
 
@@ -666,6 +751,9 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
 @Composable
 private fun RoomRow(
     room: ChatsMethods.GetRooms.Room,
+    /** Whether the row may show the latest-message time (the Timestamps
+     *  toggle still applies). */
+    showTime: Boolean,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -736,14 +824,55 @@ private fun RoomRow(
             // The latest-message time sits at the row's right, on the name
             // line like the built-in list, with the short hand format.
             // Solid white, same as everything else.
-            // Pinned rows drop the latest-message time — and so does the
-            // Timestamps toggle (Features, feedback 2026-09-22).
-            if (!room.pinned && ChatSettings.showTimestamps.collectAsState().value) {
+            // Pinned rows drop the latest-message time outside Favorites
+            // ([showTime]) — and so does the Timestamps toggle (Features,
+            // feedback 2026-09-22).
+            if (showTime && ChatSettings.showTimestamps.collectAsState().value) {
                 LightText(
                     text = formatRelativeTimestamp(room.lastTimestampMs),
                     variant = LightTextVariant.Fine,
                 )
             }
+        }
+    }
+}
+
+/**
+ * The Favorites view's quiet "N other chats unread" line (2026-12-07): shown
+ * only while non-favorite chats have unread messages; tapping it switches
+ * the list to All.
+ */
+@Composable
+private fun OtherUnreadHint(count: Int, onClick: () -> Unit) {
+    LightText(
+        text = if (count == 1) "1 other chat unread" else "$count other chats unread",
+        variant = LightTextVariant.Detail,
+        align = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .lightClickable(onClick = onClick)
+            .padding(horizontal = 2f.gridUnitsAsDp(), vertical = 1f.gridUnitsAsDp()),
+    )
+}
+
+/** Favorites with no favorites yet: how to add one, plus the unread hint. */
+@Composable
+private fun FavoritesEmpty(otherUnread: Int, onShowAll: () -> Unit) {
+    // Centered and optically raised like [StatusText].
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 4f.gridUnitsAsDp()),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            LightText(
+                text = "No favorites yet.\nLong-press a chat\nto add it.",
+                variant = LightTextVariant.Heading,
+                align = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 2f.gridUnitsAsDp()),
+            )
+            if (otherUnread > 0) OtherUnreadHint(otherUnread, onClick = onShowAll)
         }
     }
 }

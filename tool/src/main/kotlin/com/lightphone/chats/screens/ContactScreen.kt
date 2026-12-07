@@ -16,6 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import com.lightphone.chats.AppReopen
+import com.lightphone.chats.Favorites
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.ui.LightBarButton
@@ -92,7 +94,18 @@ class ContactScreen(
     private val archived: StateFlow<Boolean> = MutableStateFlow(false),
     /** Flips the room's archive server-side (Beeper inbox.done); the panel mirrors locally. */
     private val onToggleArchive: () -> Unit = {},
+    /**
+     * Flips the room's phone-local favorite ([Favorites]); the FAVORITE /
+     * UNFAVORITE label reads [Favorites.ids] directly. Null hides the button.
+     */
+    private val onToggleFavorite: (() -> Unit)? = null,
 ) : SimpleLightScreen<Unit>(sealedActivity) {
+
+    /** Leaving the app from here still resets the list to Favorites. */
+    override fun onAppPause() {
+        super.onAppPause()
+        AppReopen.markLeft()
+    }
 
     /** One full-width toggle button in the stacked block (LP3 feedback 2026-08-28). */
     @Composable
@@ -114,6 +127,8 @@ class ContactScreen(
         val isMuted by muted.collectAsState()
         val isPinned by pinned.collectAsState()
         val isArchived by archived.collectAsState()
+        val favoriteIds by Favorites.ids.collectAsState()
+        val isFavorite = favoriteIds?.contains(roomId) == true
 
         LightTheme(colors = themeColors) {
             Column(
@@ -172,13 +187,17 @@ class ContactScreen(
                 // {network} tag and the X. 21: 5.5
                 // (21/32 of the free space).
                 Spacer(modifier = Modifier.weight(5.5f))
-                // Toggle block (LP3 feedback 2026-08-28): three full-width
-                // buttons stacked with a tight 0.25gu gap.
+                // Toggle block (LP3 feedback 2026-08-28): full-width
+                // buttons stacked with a tight 0.25gu gap; FAVORITE (phone-
+                // local, 2026-12-07) leads.
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(0.25f.gridUnitsAsDp()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    onToggleFavorite?.let {
+                        ToggleButton(if (isFavorite) "UNFAVORITE" else "FAVORITE", it)
+                    }
                     ToggleButton(if (isPinned) "UNPIN" else "PIN", onTogglePin)
                     ToggleButton(if (isMuted) "UNMUTE" else "MUTE", onToggleMute)
                     ToggleButton(if (isArchived) "UNARCHIVE" else "ARCHIVE", onToggleArchive)
