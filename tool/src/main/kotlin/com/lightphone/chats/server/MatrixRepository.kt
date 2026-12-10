@@ -232,11 +232,26 @@ object MatrixRepository {
      * SharedPreferences file is not possible without a Context — pre-0.19.3
      * test installs sign in again.
      */
-    private fun SealedLightContext.chatsPrefs(): ChatsPrefs =
-        ChatsPrefs(java.io.File(filesDir, "$PREFS.properties"))
+    private fun SealedLightContext.chatsPrefs(): ChatsPrefs {
+        val file = java.io.File(filesDir, "$PREFS.properties")
+        return chatsPrefsByPath.getOrPut(file.absolutePath) { ChatsPrefs(file) }
+    }
 
+    /** One [ChatsPrefs] per file for the whole process (2026-12-10). Each
+     *  call used to build its own instance — load the file, then rewrite all
+     *  of it on every put — so a load landing mid-write (the old in-place
+     *  write truncated first) read an empty file, and that instance's next
+     *  put saved only its own key: the LP3's prefs were found holding
+     *  nothing but `projection_backfilled` after the message-alerts job's
+     *  concurrent restore-time writes. */
+    private val chatsPrefsByPath = java.util.concurrent.ConcurrentHashMap<String, ChatsPrefs>()
+
+    /** The prefs file, loaded once and kept in memory; every read and write
+     *  holds [lock], and a save writes a temp file then renames it over the
+     *  original (atomic), so no reader ever sees a partial file. */
     private class ChatsPrefs(private val file: java.io.File) {
         private val props = java.util.Properties()
+        private val lock = Any()
 
         init {
             runCatching { file.inputStream().use { props.load(it) } }
@@ -245,18 +260,23 @@ object MatrixRepository {
         private fun save() {
             runCatching {
                 file.parentFile?.mkdirs()
-                file.outputStream().use { props.store(it, null) }
-            }
+                val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+                java.io.FileOutputStream(tmp).use { out ->
+                    props.store(out, null)
+                    out.fd.sync()
+                }
+                if (!tmp.renameTo(file)) error("rename failed")
+            }.onFailure { android.util.Log.w(TAG, "prefs save failed: ${it.message}") }
         }
 
-        fun getString(key: String, def: String?): String? = props.getProperty(key) ?: def
+        fun getString(key: String, def: String?): String? = synchronized(lock) { props.getProperty(key) ?: def }
         fun getBoolean(key: String, def: Boolean): Boolean =
-            props.getProperty(key)?.toBooleanStrictOrNull() ?: def
+            synchronized(lock) { props.getProperty(key)?.toBooleanStrictOrNull() ?: def }
         fun getInt(key: String, def: Int): Int =
-            props.getProperty(key)?.toIntOrNull() ?: def
+            synchronized(lock) { props.getProperty(key)?.toIntOrNull() ?: def }
         fun getLong(key: String, def: Long): Long =
-            props.getProperty(key)?.toLongOrNull() ?: def
-        fun contains(key: String): Boolean = props.containsKey(key)
+            synchronized(lock) { props.getProperty(key)?.toLongOrNull() ?: def }
+        fun contains(key: String): Boolean = synchronized(lock) { props.containsKey(key) }
         fun edit(): Editor = Editor()
 
         inner class Editor {
@@ -264,13 +284,15 @@ object MatrixRepository {
             fun putBoolean(key: String, value: Boolean) = apply { set(key, value.toString()) }
             fun putInt(key: String, value: Int) = apply { set(key, value.toString()) }
             fun putLong(key: String, value: Long) = apply { set(key, value.toString()) }
-            fun remove(key: String) = apply { props.remove(key); save() }
-            fun clear() = apply { props.clear(); save() }
-            fun apply() = save()
-            fun commit(): Boolean = runCatching { save(); true }.getOrDefault(false)
+            fun remove(key: String) = apply { synchronized(lock) { props.remove(key); save() } }
+            fun clear() = apply { synchronized(lock) { props.clear(); save() } }
+            fun apply() = synchronized(lock) { save() }
+            fun commit(): Boolean = synchronized(lock) { runCatching { save(); true }.getOrDefault(false) }
             private fun set(key: String, value: String?) {
-                if (value == null) props.remove(key) else props.setProperty(key, value)
-                save()
+                synchronized(lock) {
+                    if (value == null) props.remove(key) else props.setProperty(key, value)
+                    save()
+                }
             }
         }
     }
@@ -2209,6 +2231,7 @@ object MatrixRepository {
             }
             return if (restored != null) {
                 client = restored
+                healSessionPrefs(ctx, restored)
                 observeClient(restored)
                 // A session saved by a pre-sealing build: seal its token and
                 // drop the plaintext prefs copy (one-time, idempotent).
@@ -2233,6 +2256,28 @@ object MatrixRepository {
                 null
             }
         }
+    }
+
+    /**
+     * Re-stamps the login-time session keys when a restored session's prefs
+     * lost them (the old read-mid-write race in [chatsPrefs] could wipe the
+     * whole file; seen on the LP3 2026-12-10). The filter migration is marked
+     * current: the store's filters came from this build line, and an
+     * unmarked version would clear them and force a full initial re-sync of
+     * every room on the next restore.
+     */
+    private fun healSessionPrefs(ctx: SealedLightContext, c: MatrixClient) {
+        val prefs = ctx.chatsPrefs()
+        if (prefs.contains(KEY_USER_ID)) return
+        val userId = c.userId.full
+        val beeper = c.baseUrl.toString().trimEnd('/') == BEEPER_HOMESERVER
+        prefs.edit()
+            .putString(KEY_HOMESERVER, c.baseUrl.toString().trimEnd('/'))
+            .putString(KEY_USER_ID, userId)
+            .putString(KEY_LOGIN_MODE, if (beeper) "beeper" else "homeserver")
+            .putInt(syncFilterVersionKey(userId), SYNC_FILTER_MAPPINGS_VERSION)
+            .apply()
+        android.util.Log.i(TAG, "restore: re-stamped missing session prefs")
     }
 
     /** One-time legacy-store migration (2026-10-14): dd7db87 moved the Room
