@@ -1,6 +1,5 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import android.graphics.BitmapFactory
 import android.text.format.DateUtils
@@ -478,7 +477,6 @@ class ThreadViewModel(
 
     override fun onAppPause() {
         super.onAppPause()
-        AppReopen.markLeft()
         ChatClient.stopSync()
         retainThread()
         // The tool is no longer visible (standby/another app); messages in
@@ -1354,7 +1352,7 @@ private const val RESEND_MAX_AGE_MS = 4L * 60 * 60 * 1000
 class ThreadScreen(
     sealedActivity: SealedLightActivity,
     private val room: ChatsMethods.GetRooms.Room,
-) : LightScreen<Unit, ThreadViewModel>(sealedActivity) {
+) : ChatsScreen<Unit, ThreadViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<ThreadViewModel>
         get() = ThreadViewModel::class.java

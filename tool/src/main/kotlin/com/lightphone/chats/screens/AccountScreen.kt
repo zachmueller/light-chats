@@ -1,6 +1,5 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -121,7 +120,6 @@ class AccountViewModel : LightViewModel<Unit>() {
 
     override fun onAppPause() {
         super.onAppPause()
-        AppReopen.markLeft()
         ChatClient.stopSync()
         stopPolling()
     }
@@ -280,7 +278,7 @@ class AccountViewModel : LightViewModel<Unit>() {
 }
 
 class AccountScreen(sealedActivity: SealedLightActivity) :
-    LightScreen<Unit, AccountViewModel>(sealedActivity) {
+    ChatsScreen<Unit, AccountViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<AccountViewModel>
         get() = AccountViewModel::class.java
@@ -654,7 +652,7 @@ private fun ServerRow(
 class ServerScreen(
     sealedActivity: SealedLightActivity,
     private val beeperMode: Boolean,
-) : SimpleLightScreen<Boolean>(sealedActivity) {
+) : SimpleChatsScreen<Boolean>(sealedActivity) {
 
     @Composable
     override fun Content() {
@@ -717,7 +715,7 @@ private fun ServerOptionRow(
 class CodeSentPanel(
     sealedActivity: SealedLightActivity,
     private val email: String,
-) : SimpleLightScreen<Unit>(sealedActivity) {
+) : SimpleChatsScreen<Unit>(sealedActivity) {
 
     @Composable
     override fun Content() {
@@ -782,7 +780,7 @@ class CodeSentPanel(
  *  panel grammar as [CodeSentPanel]. */
 class SyncingPanel(
     sealedActivity: SealedLightActivity,
-) : SimpleLightScreen<Unit>(sealedActivity) {
+) : SimpleChatsScreen<Unit>(sealedActivity) {
 
     @Composable
     override fun Content() {
@@ -846,7 +844,7 @@ class SyncingPanel(
  *  true = log out. */
 class LogoutConfirmPanel(
     sealedActivity: SealedLightActivity,
-) : SimpleLightScreen<Boolean>(sealedActivity) {
+) : SimpleChatsScreen<Boolean>(sealedActivity) {
 
     @Composable
     override fun Content() {
@@ -1055,7 +1053,7 @@ class FieldEditorScreen(
     private val initial: String,
     private val submitLabel: String = "SAVE",
     private val submitIcon: LightIconConfiguration? = null,
-) : SimpleLightScreen<String>(sealedActivity) {
+) : SimpleChatsScreen<String>(sealedActivity) {
 
     @Composable
     override fun Content() {

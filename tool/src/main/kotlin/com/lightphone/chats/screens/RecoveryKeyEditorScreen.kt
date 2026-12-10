@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
  */
 class RecoveryKeyEditorScreen(
     sealedActivity: SealedLightActivity,
-) : SimpleLightScreen<String>(sealedActivity) {
+) : SimpleChatsScreen<String>(sealedActivity) {
 
     @Composable
     override fun Content() {

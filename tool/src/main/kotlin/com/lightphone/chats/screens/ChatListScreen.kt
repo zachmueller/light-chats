@@ -1,5 +1,13 @@
 package com.lightphone.chats.screens
 
+import android.Manifest
+import com.lightphone.chats.MessageAlertStore
+import com.lightphone.chats.RingPermission
+import com.lightphone.chats.ringPermission
+import com.lightphone.chats.scheduleMessageCheck
+import com.thelightphone.sdk.rememberPermissionRequestLauncher
+import kotlinx.coroutines.flow.first
+
 import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
@@ -239,7 +247,6 @@ class ChatListViewModel : LightViewModel<Unit>() {
 
     override fun onAppPause() {
         super.onAppPause()
-        AppReopen.markLeft()
         ChatClient.stopSync()
         stopPolling()
     }
@@ -371,7 +378,7 @@ class ChatListViewModel : LightViewModel<Unit>() {
 
 @InitialScreen
 class ChatListScreen(sealedActivity: SealedLightActivity) :
-    LightScreen<Unit, ChatListViewModel>(sealedActivity) {
+    ChatsScreen<Unit, ChatListViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<ChatListViewModel>
         get() = ChatListViewModel::class.java
@@ -403,6 +410,30 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
             initialFirstVisibleItemIndex = viewModel.savedScrollIndex,
             initialFirstVisibleItemScrollOffset = viewModel.savedScrollOffset,
         )
+
+        // Message alerts: (re)register the background check at the chosen
+        // interval (an unchanged one is a no-op), and ask for the
+        // notification permission once, signed in, only if LightOS would
+        // grant it (Settings → Message sound can ask again).
+        val notificationPermission = rememberPermissionRequestLauncher(Manifest.permission.POST_NOTIFICATIONS)
+        LaunchedEffect(Unit) {
+            scheduleMessageCheck(lightContext, MessageAlertStore(lightContext.dataStore).interval.first())
+        }
+        val signedIn = account?.loggedIn == true
+        LaunchedEffect(signedIn, notificationPermission) {
+            if (!signedIn || notificationPermission == null) return@LaunchedEffect
+            val store = MessageAlertStore(lightContext.dataStore)
+            if (store.askedForPermission()) return@LaunchedEffect
+            when (ringPermission()) {
+                RingPermission.NotAllowed -> {
+                    store.setAskedForPermission()
+                    notificationPermission.launch()
+                }
+                RingPermission.Allowed -> store.setAskedForPermission()
+                // blocked: ask once a LightOS update allows it; unknown: try again next time
+                RingPermission.BlockedByLightOs, RingPermission.Unknown -> Unit
+            }
+        }
 
         // Favorites are per account: the snapshot's account keys them on a
         // cold start, before the live account state answers.
@@ -439,7 +470,7 @@ class ChatListScreen(sealedActivity: SealedLightActivity) :
         }
         // Favorites' "N other chats unread" hint: unread chats All would show
         // that aren't favorites, muted or archived. Sync only runs while the
-        // tool is open, with no notifications, so this is the only cue.
+        // tool is open (alerts only buzz), so this is the in-tool cue.
         val otherUnread = remember(shownInAll, filter, favoriteIds) {
             if (filter != ListFilter.Favorites) {
                 0

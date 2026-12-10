@@ -1,6 +1,5 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -88,7 +87,6 @@ class ContactsViewModel(
 
     override fun onAppPause() {
         super.onAppPause()
-        AppReopen.markLeft()
         ChatClient.stopSync()
     }
 
@@ -164,7 +162,7 @@ class ContactsScreen(
     /** The census the panel was opened from — seeds the first frame (see
      *  [ContactsViewModel]). */
     private val seedRooms: List<ChatsMethods.GetRooms.Room> = emptyList(),
-) : LightScreen<Unit, ContactsViewModel>(sealedActivity) {
+) : ChatsScreen<Unit, ContactsViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<ContactsViewModel>
         get() = ContactsViewModel::class.java

@@ -29,14 +29,13 @@ A messaging tool for the Light Phone III. Connects all your chats, WhatsApp, Sig
 
 - Connect to all your **Networks** through your Beeper account: WhatsApp, Instagram, Telegram, Signal, Messenger, X, Google Messages (SMS/RCS), Google Chat, Google Voice, LinkedIn, Discord, Slack
 - 1:1 and group chats, with archive, pin, mute, search, reactions, delivery status support
-- Messages sync while Chats is open; the phone stays fully quiet when you close it
+- Messages sync while Chats is open. When it's closed, a quiet check (every 15 minutes by default) makes the phone buzz or beep and puts an asterisk on Chats when new messages arrive. Nothing pops up (see [Message alerts](#message-alerts))
 - Voice notes: record, send and play
 - End-to-end encrypted, with device verification
 
 This is the LightOS **Tool Library** build: a single scanned tool module,
-buildable by Light's own pipeline against the official SDK. Syncing only while
-Chats is open, with no notifications, is by design. Photo sending is a planned
-follow-up.
+buildable by Light's own pipeline against the official SDK. Live sync runs only
+while Chats is open, by design. Photo sending is a planned follow-up.
 
 ## Install
 
@@ -70,6 +69,43 @@ APKs land in `build/sdk-workspace/tool/build/outputs/apk/`. The Android SDK come
 
 `main` is the only line in this fork. Upstream's `dev` line (background sync, notifications, photo sending, built on a patched SDK fork) isn't carried here.
 
+## Message alerts
+
+LightOS 610 lets a tool sound like a text in Light's Phone tool. When new messages are
+waiting, the phone plays its notification sound (following ring / vibrate / silent) and Chats
+gets an **asterisk** in the tool list. Nothing opens and the screen doesn't wake.
+
+- **No content, by design.** The notification behind the asterisk says only "Messages": no
+  names, counts or previews. Open Chats to see what came in.
+- **Which chats**: any chat with unread incoming messages, except chats that are **muted** or
+  tagged **low priority**. An archived chat that gets a message is unarchived (as in Beeper's own
+  apps), so it alerts too.
+- **When**: Chats doesn't hold a connection open while closed. A background check restores the
+  session, runs **one** sync round and rings if a chat got a message newer than the last ring.
+  It runs every **15 minutes** (default) / 30 minutes / 1 hour / Off (Settings → *Check for
+  messages every*), so a message can ring up to one interval late. Android's WorkManager can't
+  run a background job more often than every 15 minutes.
+- **One ring per check**, however many messages or chats. A check that finds nothing newer stays
+  silent. A chat that already rang rings again on a newer message.
+- **The asterisk clears** when any Chats screen opens. It also clears on a check that finds every
+  chat that rang has been read on another device. Messages that arrive while Chats is open never
+  ring.
+- **Permission**: `POST_NOTIFICATIONS`. Chats asks once after you sign in, and only if LightOS
+  would grant it. Settings → *Message sound* shows the state (On / Off: tap to allow / Not
+  allowed by LightOS). Without it, checks still run, silently.
+- **How it's built** (`MessageAlerts.kt`):
+  - `@LightJob("check-messages")` restores the session **headless**. It never starts the open-tool
+    work: the room-list resolver (a crawl over every room) and its disk preload, the key-backup
+    restore crawl and device-verification auto-start, the thread-store repair passes, and the
+    decrypt recheck loop. Opening Chats starts them.
+  - It then runs `MatrixRepository.backgroundCheckRound()` (one `syncOnce`, never the long-poll),
+    and `alertCandidates()` reads the room projection's unread counts.
+  - The pure `decideAlert()` then picks ring / clear / nothing against a stored watermark and
+    the rooms that rang.
+  - The screens' `ChatsScreen` base class clears the asterisk on show. On pause it moves the
+    watermark to "now".
+  - No SDK alerts are used: each one makes LightOS wake the screen and bring the tool forward.
+
 ## Credential storage
 
 The Matrix access token gives full, non-expiring access to the account (read, send, add devices), so it isn't kept in plaintext:
@@ -90,7 +126,7 @@ What this doesn't cover:
 
 - Bridged networks (WhatsApp, Instagram, ...) arrive through Beeper, an unofficial path, not an official Meta client.
 - Requires the **All tools** external-tools tier on a real Light Phone III (dev-signed APKs are treated as unknown by LightOS).
-- Messages arrive only while Chats is open (screen on), and there are no notifications, by design. Photos can't be sent yet.
+- Messages sync live only while Chats is open (screen on). While it's closed, the alert check rings up to one interval (15 minutes by default) after a message arrives. Alerts carry no content, by design. Photos can't be sent yet.
 
 ## Legal
 

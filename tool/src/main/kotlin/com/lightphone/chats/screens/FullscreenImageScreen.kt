@@ -37,7 +37,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.geometry.Size
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatClient
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.SimpleLightScreen
@@ -73,13 +72,8 @@ class FullscreenImageScreen(
     /** Video rows: the viewer shows the extracted frame(s) — SAVE hidden
      *  (it would save a thumbnail frame, not the media). */
     private val video: Boolean = false,
-) : SimpleLightScreen<Unit>(sealedActivity) {
+) : SimpleChatsScreen<Unit>(sealedActivity) {
 
-    /** Leaving the app from here still resets the list to Favorites. */
-    override fun onAppPause() {
-        super.onAppPause()
-        AppReopen.markLeft()
-    }
 
     private val caches = threadCaches()
 

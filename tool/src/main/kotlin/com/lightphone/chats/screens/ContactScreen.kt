@@ -16,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.Favorites
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.SimpleLightScreen
@@ -99,13 +98,8 @@ class ContactScreen(
      * UNFAVORITE label reads [Favorites.ids] directly. Null hides the button.
      */
     private val onToggleFavorite: (() -> Unit)? = null,
-) : SimpleLightScreen<Unit>(sealedActivity) {
+) : SimpleChatsScreen<Unit>(sealedActivity) {
 
-    /** Leaving the app from here still resets the list to Favorites. */
-    override fun onAppPause() {
-        super.onAppPause()
-        AppReopen.markLeft()
-    }
 
     /** One full-width toggle button in the stacked block (LP3 feedback 2026-08-28). */
     @Composable

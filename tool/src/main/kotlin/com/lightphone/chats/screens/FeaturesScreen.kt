@@ -34,7 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * default ON; persisted via [ChatSettings].
  */
 class FeaturesScreen(sealedActivity: SealedLightActivity) :
-    LightScreen<Unit, SettingsViewModel>(sealedActivity) {
+    ChatsScreen<Unit, SettingsViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<SettingsViewModel>
         get() = SettingsViewModel::class.java

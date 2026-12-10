@@ -1,6 +1,14 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
+import android.Manifest
+import com.lightphone.chats.MessageAlertStore
+import com.lightphone.chats.MessageCheckInterval
+import com.lightphone.chats.RingPermission
+import com.lightphone.chats.ringPermission
+import com.lightphone.chats.scheduleMessageCheck
+import com.thelightphone.sdk.rememberPermissionRequestLauncher
+import kotlinx.coroutines.flow.first
+
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -59,7 +67,6 @@ class SettingsViewModel : LightViewModel<Unit>() {
 
     override fun onAppPause() {
         super.onAppPause()
-        AppReopen.markLeft()
         ChatClient.stopSync()
     }
 
@@ -79,6 +86,29 @@ class SettingsViewModel : LightViewModel<Unit>() {
         }
     }
 
+    /** "Check for messages every" (message alerts' background check). */
+    val checkInterval = MutableStateFlow(MessageCheckInterval.DEFAULT)
+
+    /** Whether alerts can sound ("Message sound"), as LightOS reports it. */
+    val soundPermission = MutableStateFlow(RingPermission.Unknown)
+
+    /** Re-read on every show: also on coming back from LightOS's permission page. */
+    fun loadAlerts(lightContext: SealedLightContext) {
+        viewModelScope.launch {
+            checkInterval.value = MessageAlertStore(lightContext.dataStore).interval.first()
+            soundPermission.value = ringPermission()
+        }
+    }
+
+    fun cycleCheckInterval(lightContext: SealedLightContext) {
+        val next = checkInterval.value.next()
+        checkInterval.value = next
+        viewModelScope.launch {
+            MessageAlertStore(lightContext.dataStore).setInterval(next)
+            scheduleMessageCheck(lightContext, next)
+        }
+    }
+
     /** Persists a tool toggle (the screen supplies its DataStore). */
     fun setSetting(lightContext: SealedLightContext, flow: MutableStateFlow<Boolean>, value: Boolean) {
         viewModelScope.launch {
@@ -88,12 +118,17 @@ class SettingsViewModel : LightViewModel<Unit>() {
 }
 
 class SettingsScreen(sealedActivity: SealedLightActivity) :
-    LightScreen<Unit, SettingsViewModel>(sealedActivity) {
+    ChatsScreen<Unit, SettingsViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<SettingsViewModel>
         get() = SettingsViewModel::class.java
 
     override fun createViewModel(): SettingsViewModel = SettingsViewModel()
+
+    override fun willShow() {
+        super.willShow()
+        viewModel.loadAlerts(lightContext)
+    }
 
     @Composable
     override fun Content() {
@@ -101,6 +136,9 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
         val connection by viewModel.connection.collectAsState()
         val downloadOverMobile by ChatSettings.downloadOverMobile.collectAsState()
         val themeColors by LightThemeController.colors.collectAsState()
+        val checkInterval by viewModel.checkInterval.collectAsState()
+        val ringPermission by viewModel.soundPermission.collectAsState()
+        val notificationPermission = rememberPermissionRequestLauncher(Manifest.permission.POST_NOTIFICATIONS)
 
         // Load the persisted toggle once (idempotent) before rendering it.
         LaunchedEffect(Unit) { ChatSettings.load(lightContext) }
@@ -154,6 +192,20 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
                                     viewModel.setSetting(lightContext, ChatSettings.downloadOverMobile, !downloadOverMobile)
                                 },
                             )
+                            // Message alerts: a buzz/beep + the tool's asterisk, no content.
+                            SettingsRow(
+                                label = "Check for messages every",
+                                value = checkInterval.label,
+                                onClick = { viewModel.cycleCheckInterval(lightContext) },
+                            )
+                            SettingsRow(
+                                label = "Message sound",
+                                value = ringPermission.settingLabel,
+                                // only asked when LightOS would grant it: blocked, it shows a page you can't leave
+                                onClick = {
+                                    if (ringPermission == RingPermission.NotAllowed) notificationPermission?.launch()
+                                },
+                            )
                         }
                     }
                 }
@@ -166,6 +218,14 @@ class SettingsScreen(sealedActivity: SealedLightActivity) :
         }
     }
 }
+
+private val RingPermission.settingLabel: String
+    get() = when (this) {
+        RingPermission.Allowed -> "On"
+        RingPermission.NotAllowed -> "Off: tap to allow"
+        RingPermission.BlockedByLightOs -> "Not allowed by LightOS"
+        RingPermission.Unknown -> "…"
+    }
 
 /** A plain settings row that opens something (the Account panel). Value-row
  *  anatomy (DESIGN.md §6): the label is the Copy-sized top text, the value the

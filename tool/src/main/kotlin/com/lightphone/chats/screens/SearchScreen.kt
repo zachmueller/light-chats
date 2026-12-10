@@ -1,6 +1,5 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -79,7 +78,6 @@ class SearchViewModel(
 
     override fun onAppPause() {
         super.onAppPause()
-        AppReopen.markLeft()
         ChatClient.stopSync()
     }
 
@@ -140,7 +138,7 @@ class SearchViewModel(
 class SearchScreen(
     sealedActivity: SealedLightActivity,
     private val networkFilter: String? = null,
-) : LightScreen<Unit, SearchViewModel>(sealedActivity) {
+) : ChatsScreen<Unit, SearchViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<SearchViewModel>
         get() = SearchViewModel::class.java

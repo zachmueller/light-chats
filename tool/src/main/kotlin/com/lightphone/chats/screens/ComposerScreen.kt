@@ -1,6 +1,5 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -98,7 +97,6 @@ class ComposerViewModel(
 
     override fun onAppPause() {
         super.onAppPause()
-        AppReopen.markLeft()
         ChatClient.stopSync()
     }
 
@@ -176,7 +174,7 @@ class ComposerScreen(
      *  message (m.in_reply_to); the one-line header above the input cancels
      *  on tap. */
     private val replyTarget: ChatsMethods.GetMessages.Message? = null,
-) : LightScreen<ComposerResult, ComposerViewModel>(sealedActivity) {
+) : ChatsScreen<ComposerResult, ComposerViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<ComposerViewModel>
         get() = ComposerViewModel::class.java

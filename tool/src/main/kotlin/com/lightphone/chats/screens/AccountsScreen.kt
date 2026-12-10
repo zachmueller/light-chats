@@ -1,6 +1,5 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,13 +49,8 @@ class AccountsScreen(
     sealedActivity: SealedLightActivity,
     private val accounts: List<String>,
     private val selected: ListFilter,
-) : SimpleLightScreen<ListFilter>(sealedActivity) {
+) : SimpleChatsScreen<ListFilter>(sealedActivity) {
 
-    /** Leaving the app from here still resets the list to Favorites. */
-    override fun onAppPause() {
-        super.onAppPause()
-        AppReopen.markLeft()
-    }
 
     @Composable
     override fun Content() {

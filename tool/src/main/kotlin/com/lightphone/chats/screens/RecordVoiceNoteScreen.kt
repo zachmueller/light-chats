@@ -1,6 +1,5 @@
 package com.lightphone.chats.screens
 
-import com.lightphone.chats.AppReopen
 import com.lightphone.chats.ChatsMethods
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -70,7 +69,7 @@ import kotlinx.coroutines.withContext
 class RecordVoiceNoteScreen(
     sealedActivity: SealedLightActivity,
     private val roomId: String,
-) : LightScreen<Unit, RecordVoiceNoteViewModel>(sealedActivity) {
+) : ChatsScreen<Unit, RecordVoiceNoteViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<RecordVoiceNoteViewModel>
         get() = RecordVoiceNoteViewModel::class.java
@@ -231,11 +230,6 @@ class RecordVoiceNoteViewModel(
     private val lightContext: SealedLightContext,
 ) : LightViewModel<Unit>() {
 
-    /** Leaving the app from here still resets the list to Favorites. */
-    override fun onAppPause() {
-        super.onAppPause()
-        AppReopen.markLeft()
-    }
 
     val recording = mutableStateOf(false)
     val previewing = mutableStateOf(false)

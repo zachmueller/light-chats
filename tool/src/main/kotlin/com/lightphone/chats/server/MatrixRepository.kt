@@ -210,9 +210,11 @@ import kotlin.time.Duration.Companion.seconds
  * The Chats Matrix core. Owns the [MatrixClient] lifecycle — login, session
  * restore from the Room store, logout — and exposes snapshot queries for the
  * tool (rooms, messages, send, read, typing). Open-only sync (Rung 1): the
- * loop runs while the tool is foreground ([startSync], driven by the tool
- * activity's resume/pause via ServerBootstrapProvider) and stops when it
- * backgrounds — no FGS, no push, no notifications.
+ * long-poll loop runs while the tool is foreground ([startSync], driven by
+ * the screens' show/pause hooks) and stops when it backgrounds — no FGS, no
+ * push. The one exception is the message-alerts job (MessageAlerts.kt): a
+ * periodic single round ([backgroundCheckRound]) that only decides whether
+ * to buzz and show the tool's asterisk.
  */
 object MatrixRepository {
 
@@ -591,7 +593,7 @@ object MatrixRepository {
 
     /**
      * Open-only sync (Rung 1): true while the tool is foreground. Set by
-     * [startSync] (the tool activity's resume, wired in ServerBootstrapProvider)
+     * [startSync] (a tool screen shown, via its onScreenShow)
      * and cleared by [stopSync] (its pause). Background sync machinery — the
      * FGS, slow-sync rounds, push wakes — is gone; when this is false nothing
      * syncs.
@@ -710,11 +712,22 @@ object MatrixRepository {
         }
     }
 
-    /** Called once from [ChatClient.bootstrap] at tool start; restores a
-     *  stored session if there is one. Sync itself is NOT started here — the
-     *  tool screens' show/pause hooks drive it (open-only sync). */
-    fun init(slc: SealedLightContext) {
+    /** Guards [init]'s one-time seeding: the message-alerts job and the
+     *  screens' bootstrap can both call it in one process. */
+    private val initialized = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Called from [ChatClient.bootstrap] at tool start; restores a stored
+     *  session if there is one. Sync itself is NOT started here — the tool
+     *  screens' show/pause hooks drive it (open-only sync). [headless] (the
+     *  message-alerts job) seeds state but launches no restore: the job
+     *  restores itself with [ensureClient] (headless = true), with no room
+     *  list. */
+    fun init(slc: SealedLightContext, headless: Boolean = false) {
         if (lightContext == null) lightContext = slc
+        if (!initialized.compareAndSet(false, true)) {
+            if (!headless) scope.launch { ensureClient() }
+            return
+        }
         enableTrixnityLogging()
         // Seed the restore-completed flag from prefs: the crawl is
         // throttled to once per 24h, so after a restart the in-memory
@@ -748,7 +761,7 @@ object MatrixRepository {
         // and [stopSync] on the tool's activity pause. In-tool navigation
         // never pauses the activity, so the loop spans whole tool sessions;
         // leaving the tool (toolbox / home) pauses it and ends sync.
-        scope.launch {
+        if (!headless) scope.launch {
             // Restore the session regardless of the sync toggle. GetAccountState
             // reads the live client, so a paused app that skips the restore
             // makes the tool report "Not signed in" while the session is fine.
@@ -763,7 +776,9 @@ object MatrixRepository {
     fun startSync() {
         syncWanted = true
         scope.launch {
-            val c = client ?: ensureClient() ?: return@launch
+            // Always through ensureClient (cheap when the client exists): a
+            // client the alerts job restored headless gains its room list here.
+            ensureClient() ?: return@launch
             if (syncWanted) startSyncLoop()
         }
     }
@@ -852,6 +867,103 @@ object MatrixRepository {
             timedSyncOnce(c, "manual")
                 .onFailure { android.util.Log.w(TAG, "manual sync failed: ${it.message}") }
         }
+    }
+
+    /**
+     * Message alerts' background check (2026-12-10): one sync round outside
+     * the open-only long-poll (it never arms the loop), then the rooms the
+     * round touched are re-projected before this returns, so
+     * [alertCandidates] reads this round's unread counts rather than racing
+     * the projection queue. The sync subscriber below runs inside the
+     * round's emit (after the stores persisted), so by the time syncOnce
+     * returns it has seen every changed room.
+     */
+    suspend fun backgroundCheckRound(): Result<Unit> {
+        val c = client ?: return Result.failure(IllegalStateException("no client"))
+        val changed = java.util.Collections.synchronizedSet(mutableSetOf<RoomId>())
+        val unsubscribe = c.api.sync.subscribe { syncEvents ->
+            syncEvents.syncResponse.room?.join?.keys?.let { changed.addAll(it) }
+        }
+        val result = try {
+            timedSyncOnce(c, "check job")
+        } finally {
+            unsubscribe()
+        }
+        val session = projectionSession?.takeIf { it.client === c }
+        if (result.isSuccess && session != null) {
+            val rooms = synchronized(changed) { changed.toList() }
+            try {
+                session.work.refresh(rooms)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "check job: projection refresh failed: ${e.message}")
+            }
+        }
+        return result
+    }
+
+    /**
+     * Rooms that may ring a message alert: unread incoming messages (the
+     * projection's count of others' events after our own read receipt) whose
+     * newest message is later than [sinceTs], in a joined room that isn't
+     * muted (push-rule dont_notify) or tagged m.lowpriority. Returns room id →
+     * newest message ts only: nothing about senders or bodies leaves here.
+     * Archived rooms aren't filtered: a message unarchives them
+     * ([notifyForEvent], mirroring Beeper), so they're back in the inbox.
+     */
+    suspend fun alertCandidates(sinceTs: Long): Map<String, Long> {
+        val c = client ?: return emptyMap()
+        val unread = unreadProjectionRows(c, "lastRealTs>?", arrayOf<Any>(sinceTs))
+        return unread.filterKeys { alertsAllowedIn(c, it) }
+    }
+
+    /** Which of [roomIds] still have unread incoming messages (e.g. not
+     *  read since on another device). */
+    suspend fun stillUnread(roomIds: Set<String>): Set<String> {
+        val c = client ?: return roomIds
+        if (roomIds.isEmpty()) return emptySet()
+        val placeholders = roomIds.joinToString(",") { "?" }
+        return unreadProjectionRows(c, "roomId IN ($placeholders)", roomIds.toTypedArray<Any>()).keys
+    }
+
+    private suspend fun unreadProjectionRows(
+        c: MatrixClient,
+        where: String,
+        args: Array<Any>,
+    ): Map<String, Long> {
+        val db = runCatching { c.di.get<TrixnityRoomDatabase>(TrixnityRoomDatabase::class) }.getOrNull()
+            ?: return emptyMap()
+        ensureProjectionTable(db)
+        if (!projectionTableReady) return emptyMap()
+        return chainDb("alertRows") {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    db.openHelper.writableDatabase.query(
+                        "SELECT roomId,lastRealTs FROM RoomProjection WHERE unreadCount>0 AND $where",
+                        args,
+                    ).use { cur ->
+                        buildMap { while (cur.moveToNext()) put(cur.getString(0), cur.getLong(1)) }
+                    }
+                }.getOrElse {
+                    android.util.Log.w(TAG, "alertRows query failed: ${it.message}")
+                    emptyMap()
+                }
+            }
+        }
+    }
+
+    private suspend fun alertsAllowedIn(c: MatrixClient, key: String): Boolean {
+        val roomId = RoomId(key)
+        val room = withTimeoutOrNull(ROOM_FLAGS_ROOM_BUDGET_MS) { c.room.getById(roomId).first() }
+            ?: return false
+        if (room.membership != Membership.JOIN) return false
+        val lowPriority = withTimeoutOrNull(ROOM_FLAGS_ROOM_BUDGET_MS) {
+            c.room.getAccountData(roomId, TagEventContent::class, "").first()
+        }?.tags?.containsKey(TagEventContent.TagName.LowPriority) == true
+        if (lowPriority) return false
+        val muted = roomFlagsOverlay[key]?.muted ?: isRoomMutedByPushRule(c, key)
+        return !muted
     }
 
     /**
@@ -2201,9 +2313,23 @@ object MatrixRepository {
      * Restores a session from the Room store, if one exists (idempotent).
      * Called from [init] at process start and by [startSync].
      */
-    suspend fun ensureClient(): MatrixClient? {
+    /**
+     * Restores the stored session if there's no client yet. [headless] (the
+     * message-alerts job): none of the open-tool work runs — no room list
+     * (resolver or disk preload), no [startForegroundWork] crawls, and no
+     * [armRestoreVerification] (key-backup crawl / device verification). The
+     * first non-headless call on such a client (the tool opening) starts them.
+     */
+    suspend fun ensureClient(headless: Boolean = false): MatrixClient? {
         initMutex.withLock {
-            client?.let { return it }
+            client?.let {
+                if (!headless && foregroundStartedFor !== it) {
+                    startForegroundWork(it)
+                    scope.launch { armRestoreVerification(it) }
+                    if (_roomList.value.isEmpty()) preloadRoomListFromDisk()
+                }
+                return it
+            }
             val ctx = lightContext ?: return null
             // Clear a stale sync filter BEFORE the client is built — the
             // setup flow then uploads a fresh filter covering the current
@@ -2232,17 +2358,17 @@ object MatrixRepository {
             return if (restored != null) {
                 client = restored
                 healSessionPrefs(ctx, restored)
-                observeClient(restored)
+                observeClient(restored, foreground = !headless)
                 // A session saved by a pre-sealing build: seal its token and
                 // drop the plaintext prefs copy (one-time, idempotent).
                 scope.launch { sealStoredCredentials(ctx, restored) }
                 // Restore path (process restart / update install) mirrors
                 // finishLogin's E2EE wiring: login-only wiring left updated
                 // installs with no verification and no key-backup crawl.
-                scope.launch { armRestoreVerification(restored) }
+                if (!headless) scope.launch { armRestoreVerification(restored) }
                 // Show the last-known chats immediately while the resolver's
                 // first pass warms the store (disk cache).
-                if (_roomList.value.isEmpty()) preloadRoomListFromDisk()
+                if (!headless && _roomList.value.isEmpty()) preloadRoomListFromDisk()
                 restored
             } else {
                 // No session: drop the stale session prefs, but keep a Beeper
@@ -5918,7 +6044,8 @@ object MatrixRepository {
                 }
                 stopProjectionSession()
                 client = restored
-                observeClient(restored)
+                // same room-list mode as the client it replaces (headless stays headless)
+                observeClient(restored, foreground = foregroundStartedFor === old)
                 // Close the wedged stack now that its replacement is live
                 // (bounded: closing an engine with stalled in-flight calls
                 // must not hang the heal and hold initMutex).
@@ -9644,8 +9771,10 @@ object MatrixRepository {
     private fun mediaDir(slc: SealedLightContext) =
         (slc.cacheDir().absolutePath + "/$MEDIA_DIR").toPath()
 
-    /** Attaches the sync-state + notification observers to a client, exactly once per instance. */
-    private fun observeClient(c: MatrixClient) {
+    /** Attaches the sync-state + notification observers to a client, exactly
+     *  once per instance. [foreground] false (a headless restore for the
+     *  message-alerts job) skips [startForegroundWork]. */
+    private fun observeClient(c: MatrixClient, foreground: Boolean = true) {
         if (observedClient === c) return
         observedClient = c
         projectionSession?.work?.cancel()
@@ -9679,16 +9808,37 @@ object MatrixRepository {
         // Ingest-time thread store (docs/THREAD-STORE-SPEC.md §2): the same
         // seam feeding the ThreadRow ingest writer + its 30 s decrypt recheck.
         observeThreadStoreIngest(c)
-        startThreadStoreRecheckLoop(c)
         work.scope.launch {
             runCatching { backfillProjection(c) }
         }
-        // The room-list resolver's first pass seeds + warms the full room map,
-        // so the tool's getRooms (a pure cache read) returns instantly.
-        startRoomListResolver(c)
         // Re-seed the in-memory pending maps from the outbox after a process
         // restart, so queued/acked-but-not-yet-echoed sends still show a row.
         work.scope.launch { reconstructOutboxPendings(c) }
+        if (foreground) startForegroundWork(c)
+    }
+
+    /** The client whose [startForegroundWork] ran (null: none yet, e.g. a
+     *  headless restore for the message-alerts job). */
+    @Volatile
+    private var foregroundStartedFor: MatrixClient? = null
+
+    /**
+     * The per-attach work only the open tool needs, never run by a headless
+     * restore (the message-alerts job, 2026-12-10): the room-list resolver (a
+     * crawl over every room), the thread-store decrypt recheck loop and the
+     * three one-shot repair passes. A cold check measured 43 s on the LP3
+     * with them vs ~9.5 s for restore + sync. Started once per client, by
+     * [observeClient] (non-headless) or by the first non-headless
+     * [ensureClient] on a client the job restored.
+     */
+    private fun startForegroundWork(c: MatrixClient) {
+        if (foregroundStartedFor === c) return
+        foregroundStartedFor = c
+        // The room-list resolver's first pass seeds + warms the full room map,
+        // so the tool's getRooms (a pure cache read) returns instantly.
+        startRoomListResolver(c)
+        startThreadStoreRecheckLoop(c)
+        val work = projectionSession?.takeIf { it.client === c }?.work ?: return
         work.scope.launch {
             delay(THREAD_ROW_REPAIR_DELAY_MS) // let the attach + initial sync settle first
             runCatching { repairMissingThreadRows(c) }
